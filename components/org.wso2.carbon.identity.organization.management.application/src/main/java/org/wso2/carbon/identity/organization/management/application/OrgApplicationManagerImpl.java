@@ -192,6 +192,7 @@ import static org.wso2.carbon.identity.organization.management.application.util.
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationShareProcessor.getValidOrganizationsInReverseBfsOrder;
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationShareProcessor.processAndSortOrganizationShares;
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationShareProcessor.sortOrganizationsByHierarchy;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.DELETING_SHARED_ROLE_IDS;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.AND;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.ASC_SORT_ORDER;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.DESC_SORT_ORDER;
@@ -996,6 +997,7 @@ public class OrgApplicationManagerImpl implements OrgApplicationManager {
     private void deleteSharedApplication(String sharedOrganizationId, String sharedApplicationId)
             throws OrganizationManagementException {
 
+        Object previousDeletingSharedRoleIds = IdentityUtil.threadLocalProperties.get().get(DELETING_SHARED_ROLE_IDS);
         try {
             String sharedTenantDomain = getOrganizationManager().resolveTenantDomain(sharedOrganizationId);
             String username = PrivilegedCarbonContext.getThreadLocalCarbonContext().getUsername();
@@ -1017,6 +1019,9 @@ public class OrgApplicationManagerImpl implements OrgApplicationManager {
 
                 ServiceProvider sharedApplication = getApplicationManagementService().getApplicationByResourceId(
                         sharedApplicationId, sharedTenantDomain);
+                // The shared roles are deleted along with the shared application.
+                OrgApplicationManagerUtil.markSharedApplicationRolesForDeletion(sharedApplicationId,
+                        sharedTenantDomain);
                 getApplicationManagementService().deleteApplication(sharedApplication.getApplicationName(),
                         sharedTenantDomain, username);
             } finally {
@@ -1028,6 +1033,8 @@ public class OrgApplicationManagerImpl implements OrgApplicationManager {
         } finally {
             IdentityUtil.threadLocalProperties.get().remove(DELETE_FRAGMENT_APPLICATION);
             IdentityUtil.threadLocalProperties.get().remove(DELETE_SHARE_FOR_MAIN_APPLICATION);
+            OrgApplicationManagerUtil.restoreThreadLocalProperty(DELETING_SHARED_ROLE_IDS,
+                    previousDeletingSharedRoleIds);
         }
     }
 

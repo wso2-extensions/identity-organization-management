@@ -20,6 +20,8 @@ package org.wso2.carbon.identity.organization.management.application.util;
 
 import org.apache.commons.lang.ArrayUtils;
 import org.apache.commons.lang.StringUtils;
+import org.apache.commons.logging.Log;
+import org.apache.commons.logging.LogFactory;
 import org.wso2.carbon.context.PrivilegedCarbonContext;
 import org.wso2.carbon.database.utils.jdbc.NamedJdbcTemplate;
 import org.wso2.carbon.identity.application.authentication.framework.util.FrameworkConstants;
@@ -57,15 +59,19 @@ import org.wso2.carbon.utils.multitenancy.MultitenantConstants;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.ErrorMessages.ERROR_CODE_ADAPTIVE_AUTH_NOT_ALLOWED_BY_GOVERNANCE;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.ORGANIZATION_LOGIN_AUTHENTICATOR;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.ORGANIZATION_SSO_IDP_IMAGE_URL;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.ROLE_SHARING_MODE;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.SHARE_WITH_ALL_CHILDREN;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.DELETING_SHARED_ROLE_IDS;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.IS_APP_SHARED;
 import static org.wso2.carbon.idp.mgt.util.IdPManagementConstants.IS_SYSTEM_RESERVED_IDP_DISPLAY_NAME;
 import static org.wso2.carbon.idp.mgt.util.IdPManagementConstants.IS_SYSTEM_RESERVED_IDP_FLAG;
@@ -74,6 +80,8 @@ import static org.wso2.carbon.idp.mgt.util.IdPManagementConstants.IS_SYSTEM_RESE
  * This class provides utility functions for the Organization Application Management.
  */
 public class OrgApplicationManagerUtil {
+
+    private static final Log LOG = LogFactory.getLog(OrgApplicationManagerUtil.class);
 
     private static final ThreadLocal<List<String>> b2bApplicationIds = new ThreadLocal<>();
 
@@ -493,5 +501,59 @@ public class OrgApplicationManagerUtil {
             offset += chunkOfRoles.size();
         } while (!chunkOfRoles.isEmpty() && chunkOfRoles.size() == maximumPage);
         return organizationRoles;
+    }
+
+    /**
+     * Mark the shared app's shared roles (not the org's own roles) in DELETING_SHARED_ROLE_IDS before it is deleted.
+     * The caller restores the DELETING_SHARED_ROLE_IDS value it read before marking once the app is deleted.
+     */
+    public static void markSharedApplicationRolesForDeletion(String sharedAppId, String sharedTenantDomain) {
+
+        try {
+            List<String> appRoleIds = OrgApplicationMgtDataHolder.getInstance().getRoleManagementServiceV2()
+                    .getRolesAssociatedWithApplication(sharedAppId, sharedTenantDomain).stream()
+                    .map(RoleBasicInfo::getId)
+                    .collect(Collectors.toList());
+            if (appRoleIds.isEmpty()) {
+                return;
+            }
+            markSharedRolesForDeletion(OrgApplicationMgtDataHolder.getInstance().getRoleManagementServiceV2()
+                    .getSharedRoleToMainRoleMappingsBySubOrg(appRoleIds, sharedTenantDomain).keySet());
+        } catch (IdentityRoleManagementException e) {
+            // Unsharing must not fail for this; the role deletions are then reported as usual.
+            LOG.warn("Error while resolving the shared roles of the shared application: " + sharedAppId, e);
+        }
+    }
+
+    /**
+     * Add shared role IDs to DELETING_SHARED_ROLE_IDS, so role listeners can skip their deletion. The stored set is
+     * replaced, not changed, so a caller can restore the value it read before marking.
+     */
+    public static void markSharedRolesForDeletion(Collection<String> sharedRoleIds) {
+
+        if (sharedRoleIds == null || sharedRoleIds.isEmpty()) {
+            return;
+        }
+        Set<String> markedRoleIds = new HashSet<>(sharedRoleIds);
+        Object marked = IdentityUtil.threadLocalProperties.get().get(DELETING_SHARED_ROLE_IDS);
+        // Null when nothing is marked yet; the type check also keeps the cast of the untyped value safe.
+        if (marked instanceof Collection) {
+            for (Object markedRoleId : (Collection<?>) marked) {
+                markedRoleIds.add(String.valueOf(markedRoleId));
+            }
+        }
+        IdentityUtil.threadLocalProperties.get().put(DELETING_SHARED_ROLE_IDS, markedRoleIds);
+    }
+
+    /**
+     * Restore a thread-local property to the value read before it was set, as shared role handling can be nested.
+     */
+    public static void restoreThreadLocalProperty(String key, Object previousValue) {
+
+        if (previousValue == null) {
+            IdentityUtil.threadLocalProperties.get().remove(key);
+        } else {
+            IdentityUtil.threadLocalProperties.get().put(key, previousValue);
+        }
     }
 }
