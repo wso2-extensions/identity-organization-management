@@ -28,6 +28,7 @@
             <class name="org.wso2.carbon.identity.organization.management.application.listener.FragmentApplicationMgtListenerTest"/>
             <class name="org.wso2.carbon.identity.organization.management.application.handler.OrgClaimMgtHandlerTest"/>
             <class name="org.wso2.carbon.identity.organization.management.application.listener.OrganizationCreationHandlerTest"/>
+            <class name="org.wso2.carbon.identity.organization.management.application.util.OrgApplicationManagerUtilTest"/>
         </classes>
     </test>
 </suite>

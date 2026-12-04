@@ -53,6 +53,7 @@ import org.wso2.carbon.identity.role.v2.mgt.core.model.RoleBasicInfo;
 import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -64,6 +65,7 @@ import java.util.concurrent.TimeUnit;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -71,6 +73,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.wso2.carbon.identity.application.mgt.ApplicationConstants.ORGANIZATION_CUSTOM_ROLES_FEATURE_ENABLED_PROPERTY;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.EVENT_PROP_MAIN_APPLICATION_ID;
@@ -84,6 +88,8 @@ import static org.wso2.carbon.identity.organization.management.application.const
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.EVENT_PROP_SHARED_ORGANIZATION_ID;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.EVENT_PROP_UPDATE_OPERATION;
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.ROLE_SHARING_MODE;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.DELETING_SHARED_ROLE_IDS;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.IS_SHARED_ROLE_CREATION;
 
 /**
  * Unit tests for SharedRoleMgtHandler.
@@ -266,7 +272,11 @@ public class SharedRoleMgtHandlerTest {
         RoleBasicInfo createdRole = createMockRoleBasicInfo("role1", "shared-role1-id", SHARED_ORG_APP_ID);
         when(mockedRoleManagementService.addRole(eq("role1"), anyList(), anyList(), anyList(),
                 eq(RoleConstants.APPLICATION), eq(SHARED_ORG_APP_ID), eq(SHARED_ORG_TENANT_DOMAIN)))
-                .thenReturn(createdRole);
+                .thenAnswer(invocation -> {
+                    // Shared roles are created with the flag set, so role listeners can skip them.
+                    assertEquals(IdentityUtil.threadLocalProperties.get().get(IS_SHARED_ROLE_CREATION), true);
+                    return createdRole;
+                });
 
         ResourceSharingPolicyHandlerService mockedResourceSharingPolicyHandlerService =
                 mock(ResourceSharingPolicyHandlerService.class);
@@ -275,6 +285,7 @@ public class SharedRoleMgtHandlerTest {
 
         SharedRoleMgtHandler sharedRoleMgtHandler = new SharedRoleMgtHandler();
         sharedRoleMgtHandler.handleEvent(event);
+        assertFalse(IdentityUtil.threadLocalProperties.get().containsKey(IS_SHARED_ROLE_CREATION));
 
         verify(mockedRoleManagementService, times(1)).addRole(eq("role1"), anyList(), anyList(),
                 anyList(), eq(RoleConstants.APPLICATION), eq(SHARED_ORG_APP_ID), eq(SHARED_ORG_TENANT_DOMAIN));
@@ -470,12 +481,20 @@ public class SharedRoleMgtHandlerTest {
                 Collections.singletonList("shared-role-id"), SHARED_ORG_TENANT_DOMAIN))
                 .thenReturn(Collections.singletonMap("shared-role-id", "main-role-id"));
 
+        // Shared roles are deleted with their IDs marked, so role listeners can skip them.
+        doAnswer(invocation -> {
+            Object marked = IdentityUtil.threadLocalProperties.get().get(DELETING_SHARED_ROLE_IDS);
+            assertTrue(marked instanceof Collection && ((Collection<?>) marked).contains("shared-role-id"));
+            return null;
+        }).when(mockedRoleManagementService).deleteRole("shared-role-id", SHARED_ORG_TENANT_DOMAIN);
+
         // Execute the handler.
         SharedRoleMgtHandler sharedRoleMgtHandler = new SharedRoleMgtHandler();
         sharedRoleMgtHandler.handleEvent(event);
 
         // Verify the role was deleted.
         verify(mockedRoleManagementService, times(1)).deleteRole("shared-role-id", SHARED_ORG_TENANT_DOMAIN);
+        assertFalse(IdentityUtil.threadLocalProperties.get().containsKey(DELETING_SHARED_ROLE_IDS));
     }
 
     @Test

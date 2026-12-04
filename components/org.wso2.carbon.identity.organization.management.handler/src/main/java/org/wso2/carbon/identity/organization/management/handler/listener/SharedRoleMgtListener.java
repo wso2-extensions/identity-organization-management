@@ -62,6 +62,8 @@ import java.util.concurrent.Executors;
 import java.util.stream.Collectors;
 
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.IS_FRAGMENT_APP;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.DELETING_SHARED_ROLE_IDS;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.IS_SHARED_ROLE_CREATION;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.SUPER_ORG_ID;
 
 /**
@@ -254,7 +256,15 @@ public class SharedRoleMgtListener extends AbstractApplicationMgtListener {
             Object addedAppRoles = IdentityUtil.threadLocalProperties.get().get(ADDED_APPLICATION_AUDIENCE_ROLES);
             if (addedAppRoles != null) {
                 List<RoleV2> addedAppRolesList = (List<RoleV2>) addedAppRoles;
-                handleAddedApplicationAudienceRolesOnAppUpdate(addedAppRolesList, serviceProvider, tenantDomain);
+                // The roles created here are shared copies, so role listeners can skip their creation.
+                Object previousIsSharedRoleCreation =
+                        IdentityUtil.threadLocalProperties.get().put(IS_SHARED_ROLE_CREATION, true);
+                try {
+                    handleAddedApplicationAudienceRolesOnAppUpdate(addedAppRolesList, serviceProvider, tenantDomain);
+                } finally {
+                    OrgApplicationManagerUtil.restoreThreadLocalProperty(IS_SHARED_ROLE_CREATION,
+                            previousIsSharedRoleCreation);
+                }
             }
 
             Object removedAppRoles = IdentityUtil.threadLocalProperties.get().get(REMOVED_APPLICATION_AUDIENCE_ROLES);
@@ -463,6 +473,8 @@ public class SharedRoleMgtListener extends AbstractApplicationMgtListener {
                 } catch (IdentityRoleManagementException | OrganizationManagementException e) {
                     LOG.error(String.format("Exception occurred during deleting roles from organization %s",
                             sharedApplication.getOrganizationId()), e);
+                } finally {
+                    IdentityUtil.threadLocalProperties.get().remove(DELETING_SHARED_ROLE_IDS);
                 }
             }, executorService).exceptionally(throwable -> {
                 LOG.error(String.format("Exception occurred during deleting roles from organization %s",
@@ -490,6 +502,8 @@ public class SharedRoleMgtListener extends AbstractApplicationMgtListener {
         for (SharedApplication sharedApplication : sharedApplications) {
             CompletableFuture.runAsync(() -> {
                 String sharedAppOrgId = sharedApplication.getOrganizationId();
+                // The roles created here are shared copies, so role listeners can skip their creation.
+                IdentityUtil.threadLocalProperties.get().put(IS_SHARED_ROLE_CREATION, true);
                 try {
                     String shareAppTenantDomain = organizationManager.resolveTenantDomain(sharedAppOrgId);
                     PrivilegedCarbonContext.startTenantFlow();
@@ -500,6 +514,7 @@ public class SharedRoleMgtListener extends AbstractApplicationMgtListener {
                             sharedApplication.getOrganizationId()), e);
                 } finally {
                     PrivilegedCarbonContext.endTenantFlow();
+                    IdentityUtil.threadLocalProperties.get().remove(IS_SHARED_ROLE_CREATION);
                 }
             }, executorService).exceptionally(throwable -> {
                 LOG.error(String.format("Exception occurred while adding shared roles to organization: %s",
@@ -666,8 +681,15 @@ public class SharedRoleMgtListener extends AbstractApplicationMgtListener {
             // Handing organization audienced roles associated case.
             List<RoleV2> associatedRolesOfMainApplication = applicationManagementService
                     .getAssociatedRolesOfApplication(mainAppId, mainAppTenantDomain);
-            handleOrganizationAudiencedSharedRoleDeletion(associatedRolesOfMainApplication, mainAppId,
-                    mainAppTenantDomain, sharedAppOrgId);
+            Object previousDeletingSharedRoleIds =
+                    IdentityUtil.threadLocalProperties.get().get(DELETING_SHARED_ROLE_IDS);
+            try {
+                handleOrganizationAudiencedSharedRoleDeletion(associatedRolesOfMainApplication, mainAppId,
+                        mainAppTenantDomain, sharedAppOrgId);
+            } finally {
+                OrgApplicationManagerUtil.restoreThreadLocalProperty(DELETING_SHARED_ROLE_IDS,
+                        previousDeletingSharedRoleIds);
+            }
         } catch (OrganizationManagementException | IdentityRoleManagementException e) {
             throw new IdentityApplicationManagementException(
                     "Error while deleting organization roles associated to the app.", e);
@@ -689,6 +711,8 @@ public class SharedRoleMgtListener extends AbstractApplicationMgtListener {
                 rolesList.stream().map(RoleV2::getId).collect(Collectors.toList());
         Map<String, String> mainRoleToSharedRoleMappingsInSubOrg =
                 roleManagementService.getMainRoleToSharedRoleMappingsBySubOrg(mainAppRoleIds, sharedAppTenantDomain);
+        // Callers restore DELETING_SHARED_ROLE_IDS once these shared roles are deleted.
+        OrgApplicationManagerUtil.markSharedRolesForDeletion(mainRoleToSharedRoleMappingsInSubOrg.values());
 
         // Get each role associated applications.
         for (String mainAppRoleId : mainAppRoleIds) {
