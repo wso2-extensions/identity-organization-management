@@ -62,4 +62,9 @@ public class Constants {
     public static final String EVENT_PROP_SHARED_ROLE_IS_SHARED = "SHARED_ROLE_IS_SHARED";
     // Thread-local flag set while a shared user is created or removed by user sharing.
     public static final String USER_SHARING_OPERATION = "userSharingOperation";
+    // Thread-local flag set while a role is created in an organization as a shared copy of a role of its parent.
+    public static final String IS_SHARED_ROLE_CREATION = "isSharedRoleCreation";
+    // Thread-local Set<String> of shared role IDs being deleted. A set, not a flag: unsharing an app deletes all its
+    // roles, including the organization's own custom roles, whose roleDeleted events must still be published.
+    public static final String DELETING_SHARED_ROLE_IDS = "deletingSharedRoleIds";
 }

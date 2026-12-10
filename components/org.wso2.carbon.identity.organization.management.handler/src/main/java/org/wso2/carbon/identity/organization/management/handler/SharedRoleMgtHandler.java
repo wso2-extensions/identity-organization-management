@@ -72,6 +72,8 @@ import java.util.stream.Collectors;
 
 import static org.wso2.carbon.identity.organization.management.application.constant.OrgApplicationMgtConstants.SKIP_ORGANIZATION_HIERARCHY_VALIDATION;
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationManagerUtil.getAppAssociatedRoleSharingMode;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.DELETING_SHARED_ROLE_IDS;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.IS_SHARED_ROLE_CREATION;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.ErrorMessages.ERROR_CODE_INVALID_APPLICATION;
 
 /**
@@ -90,24 +92,34 @@ public class SharedRoleMgtHandler extends AbstractEventHandler {
 
         String eventName = event.getEventName();
         Map<String, Object> eventProperties = event.getEventProperties();
-        switch (eventName) {
-            case OrgApplicationMgtConstants.EVENT_POST_SHARE_APPLICATION:
-                createSharedRolesOnApplicationSharing(eventProperties);
-                break;
-            case IdentityEventConstants.Event.POST_ADD_ROLE_V2_EVENT:
-                createSharedRolesOnNewRoleCreation(eventProperties);
-                break;
-            case OrgApplicationMgtConstants.EVENT_PRE_SHARE_APPLICATION:
-                checkSharingRoleConflicts(eventProperties);
-                break;
-            case OrgApplicationMgtConstants.POST_UPDATE_ROLES_OF_SHARED_APPLICATION:
-                updateSharedApplicationRoles(eventProperties);
-                break;
-            default:
-                if (LOG.isDebugEnabled()) {
-                    LOG.debug("Unsupported event: " + eventName);
-                }
-                break;
+        // Roles created or deleted while handling these events are shared roles, which role listeners can skip.
+        Object previousIsSharedRoleCreation =
+                IdentityUtil.threadLocalProperties.get().put(IS_SHARED_ROLE_CREATION, true);
+        Object previousDeletingSharedRoleIds = IdentityUtil.threadLocalProperties.get().get(DELETING_SHARED_ROLE_IDS);
+        try {
+            switch (eventName) {
+                case OrgApplicationMgtConstants.EVENT_POST_SHARE_APPLICATION:
+                    createSharedRolesOnApplicationSharing(eventProperties);
+                    break;
+                case IdentityEventConstants.Event.POST_ADD_ROLE_V2_EVENT:
+                    createSharedRolesOnNewRoleCreation(eventProperties);
+                    break;
+                case OrgApplicationMgtConstants.EVENT_PRE_SHARE_APPLICATION:
+                    checkSharingRoleConflicts(eventProperties);
+                    break;
+                case OrgApplicationMgtConstants.POST_UPDATE_ROLES_OF_SHARED_APPLICATION:
+                    updateSharedApplicationRoles(eventProperties);
+                    break;
+                default:
+                    if (LOG.isDebugEnabled()) {
+                        LOG.debug("Unsupported event: " + eventName);
+                    }
+                    break;
+            }
+        } finally {
+            OrgApplicationManagerUtil.restoreThreadLocalProperty(IS_SHARED_ROLE_CREATION, previousIsSharedRoleCreation);
+            OrgApplicationManagerUtil.restoreThreadLocalProperty(DELETING_SHARED_ROLE_IDS,
+                    previousDeletingSharedRoleIds);
         }
     }
 
@@ -565,6 +577,9 @@ public class SharedRoleMgtHandler extends AbstractEventHandler {
             alreadySharedSubOrgAppRoles = SharedRoleMgtUtil.filterSharedRoles(alreadySharedSubOrgAppRoles,
                     sharedAppTenantDomain);
         }
+        // All candidates are marked; kept roles fire no event and handleEvent restores the set.
+        OrgApplicationManagerUtil.markSharedRolesForDeletion(alreadySharedSubOrgAppRoles.stream()
+                .map(RoleBasicInfo::getId).collect(Collectors.toList()));
 
         ApplicationShareRolePolicy currentConfig = applicationShareRolePolicy;
         if (currentConfig == null) {
@@ -846,6 +861,9 @@ public class SharedRoleMgtHandler extends AbstractEventHandler {
         if (existingAppRoles.isEmpty()) {
             return;
         }
+        // All candidates are marked; kept roles fire no event and handleEvent restores the set.
+        OrgApplicationManagerUtil.markSharedRolesForDeletion(existingAppRoles.stream()
+                .map(RoleBasicInfo::getId).collect(Collectors.toList()));
 
         for (RoleWithAudienceDO roleCriterion : rolesToDelete) {
             // Ensure the criterion is for an APPLICATION role before attempting to match and delete.
@@ -1071,6 +1089,8 @@ public class SharedRoleMgtHandler extends AbstractEventHandler {
                                         getOrganizationManager().resolveTenantDomain(sharedOrganizationId);
                                 String associatedUserName =
                                         PrivilegedCarbonContext.getThreadLocalCarbonContext().getUsername();
+                                // Runs on another thread, so the flag set in handleEvent is set here as well.
+                                IdentityUtil.threadLocalProperties.get().put(IS_SHARED_ROLE_CREATION, true);
                                 try {
                                     PrivilegedCarbonContext.startTenantFlow();
                                     PrivilegedCarbonContext.getThreadLocalCarbonContext()
@@ -1113,6 +1133,7 @@ public class SharedRoleMgtHandler extends AbstractEventHandler {
                                             sharedRoleInfo.getId(), roleTenantDomain, shareAppTenantDomain);
                                 } finally {
                                     PrivilegedCarbonContext.endTenantFlow();
+                                    IdentityUtil.threadLocalProperties.get().remove(IS_SHARED_ROLE_CREATION);
                                 }
                             } catch (IdentityRoleManagementException | OrganizationManagementException e) {
                                 LOG.error("Error occurred while creating shared role in organization with id: " +

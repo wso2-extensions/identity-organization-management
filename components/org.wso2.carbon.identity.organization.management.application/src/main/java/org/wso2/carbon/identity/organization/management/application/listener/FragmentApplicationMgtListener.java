@@ -97,6 +97,7 @@ import static org.wso2.carbon.identity.organization.management.application.const
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationManagerUtil.createOrganizationSSOIDP;
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationManagerUtil.getDefaultAuthenticationConfig;
 import static org.wso2.carbon.identity.organization.management.application.util.OrgApplicationManagerUtil.setShareWithAllChildrenProperty;
+import static org.wso2.carbon.identity.organization.management.ext.Constants.DELETING_SHARED_ROLE_IDS;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.ErrorMessages.ERROR_CODE_ERROR_CREATING_ORG_LOGIN_IDP;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.ErrorMessages.ERROR_CODE_ERROR_RETRIEVING_ORGANIZATION_IDP_LIST;
 import static org.wso2.carbon.identity.organization.management.service.constant.OrganizationManagementConstants.ErrorMessages.ERROR_CODE_SUB_ORG_CANNOT_CREATE_APP;
@@ -723,6 +724,8 @@ public class FragmentApplicationMgtListener extends AbstractApplicationMgtListen
                 IdentityUtil.threadLocalProperties.get().put(DELETE_MAIN_APPLICATION, true);
                 String username = PrivilegedCarbonContext.getThreadLocalCarbonContext().getUsername();
                 for (SharedApplicationDO sharedApplicationDO : sharedApplications) {
+                    Object previousDeletingSharedRoleIds =
+                            IdentityUtil.threadLocalProperties.get().get(DELETING_SHARED_ROLE_IDS);
                     try {
                         String sharedAppTenantDomain =
                                 getOrganizationManager().resolveTenantDomain(sharedApplicationDO.getOrganizationId());
@@ -731,10 +734,15 @@ public class FragmentApplicationMgtListener extends AbstractApplicationMgtListen
                                 .setTenantDomain(sharedAppTenantDomain, true);
                         // Set the request initiator as the downstream application deletion request initiator.
                         PrivilegedCarbonContext.getThreadLocalCarbonContext().setUsername(username);
+                        // The shared roles are deleted along with the shared application.
+                        OrgApplicationManagerUtil.markSharedApplicationRolesForDeletion(
+                                sharedApplicationDO.getFragmentApplicationId(), sharedAppTenantDomain);
                         getApplicationMgtService().deleteApplication(application.getApplicationName(),
                                 sharedAppTenantDomain, username);
                     } finally {
                         PrivilegedCarbonContext.endTenantFlow();
+                        OrgApplicationManagerUtil.restoreThreadLocalProperty(DELETING_SHARED_ROLE_IDS,
+                                previousDeletingSharedRoleIds);
                     }
                 }
             }
